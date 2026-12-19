@@ -1,0 +1,43 @@
+image: hinaos-dev
+image_id: sha256:27ac656fd3725fc7be3f69e5248738ff5a4947b729c5b4c60d8b2b2846910d24
+# HinaOS 開発環境のバージョン一覧
+built_at: 2026-12-19T06:10:34Z
+base: Ubuntu 26.04.1 LTS
+
+## apt
+ca-certificates=20261130ubuntu0.26.04.1
+clang-21=1:21.1.8-6ubuntu1
+gdb-multiarch=17.1-2ubuntu1
+git=1:2.53.0-1ubuntu1.2
+lld-21=1:21.1.8-6ubuntu1
+llvm-21-linker-tools=1:21.1.8-6ubuntu1
+llvm-21-runtime=1:21.1.8-6ubuntu1
+llvm-21=1:21.1.8-6ubuntu1
+make=4.4.1-3
+python3-pip=25.1.1+dfsg-1ubuntu2
+python3.14-minimal=3.14.4-1ubuntu0.2
+python3.14=3.14.4-1ubuntu0.2
+python3=3.14.3-0ubuntu2
+qemu-system-riscv=1:10.2.1+ds-1ubuntu3.4
+
+## pip
+colorama==0.4.6
+iniconfig==2.3.1
+Jinja2==3.1.6
+lark==1.3.1
+MarkupSafe==3.0.4
+packaging==26.0
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0
+pytest-flakefinder==1.1.0
+wheel==0.46.3
+
+## tools
+Ubuntu clang version 21.1.8 (6ubuntu1)
+Ubuntu LLD 21.1.8 (compatible with GNU linkers)
+QEMU emulator version 10.2.1 (Debian 1:10.2.1+ds-1ubuntu3.4)
+GNU gdb (Ubuntu 17.1-2ubuntu1) 17.1
+Python 3.14.4
+GNU Make 4.4.1
+git version 2.53.0
