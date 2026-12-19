@@ -65,17 +65,61 @@ def test_http(run_hinaos):
             self.send_response(418)
             self.end_headers()
             self.wfile.write("🫖".encode("utf-8"))
-    # guestfwdはQEMUの起動時にサーバへ接続したままにするので、その接続で他の
-    # リクエストが止まらないよう、接続ごとにスレッドで処理するサーバを使う。
-    httpd = http.server.ThreadingHTTPServer(("", 1234), TeapotServer)
+    httpd = http.server.HTTPServer(("127.0.0.1", 1234), TeapotServer)
     httpd_thread = threading.Thread(target=lambda: httpd.serve_forever(), daemon=True)
     httpd_thread.start()
 
     try:
+        # QEMU (slirp) の host オプションで、ホスト (127.0.0.1) を 10.0.2.100 として
+        # 見せる。guestfwd はサーバが接続を閉じてもゲストにFINを送らないため使わない。
         r = run_hinaos("http http://10.0.2.100:1234/teapot",
-            qemu_net0_options=["guestfwd=tcp:10.0.2.100:1234-tcp:127.0.0.1:1234"])
+            qemu_net0_options=["host=10.0.2.100"])
         assert "🫖" in r.log
     finally:
         httpd.shutdown()
         httpd.server_close()
         httpd_thread.join()
+
+class HttpTestServer:
+    """
+    ホスト側で動かすテスト用HTTPサーバ。空いているポートで待ち受け、受け取った
+    リクエストのパスとヘッダを requests に記録する。handler(request_handler) で
+    (ステータスコード, ボディ) を返す。
+    """
+    def __init__(self, handler):
+        requests = self.requests = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append({"path": self.path, "headers": dict(self.headers)})
+                status, body = handler(self)
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join()
+
+def test_http_ipaddr(run_hinaos):
+    # IPアドレスの4つのオクテットを全て正しく解釈できるか。QEMU (slirp) の host
+    # オプションで、ホスト (127.0.0.1) を3つ目と4つ目のオクテットが異なる 10.0.2.101 と
+    # して見せる。4つ目を読み違えると、どこにも繋がらない 10.0.2.2 に接続してしまう。
+    with HttpTestServer(lambda req: (200, b"ipaddr-ok")) as server:
+        r = run_hinaos(f"http http://10.0.2.101:{server.port}/ipaddr",
+            qemu_net0_options=["host=10.0.2.101"])
+    assert "ipaddr-ok" in r.log
+    assert [req["path"] for req in server.requests] == ["/ipaddr"]

@@ -25,26 +25,42 @@ static void received(int sock, uint8_t *buf, size_t len) {
     return;
 }
 
+// "10.0.2.15" のようなIPv4アドレスの文字列を解析する。
 static error_t parse_ipaddr(const char *str, uint32_t *ip_addr) {
-    char *s_orig = strdup(str);
-    char *s = s_orig;
-    char *part;
-    for (int i = 0; i < 3; i++) {
-        part = s;
-        s = strchr(s, '.');
-        if (!s) {
-            free(s_orig);
+    uint32_t addr = 0;
+    const char *s = str;
+    for (int i = 0; i < 4; i++) {
+        // オクテット (0〜255の10進数) を読む
+        if (!isdigit(*s)) {
             return ERR_INVALID_ARG;
         }
 
-        *s++ = '\0';
-        *ip_addr = (*ip_addr << 8) | atoi(part);
+        int octet = 0;
+        while (isdigit(*s)) {
+            octet = octet * 10 + (*s - '0');
+            if (octet > 255) {
+                return ERR_INVALID_ARG;
+            }
+            s++;
+        }
+
+        addr = (addr << 8) | octet;
+
+        // 最後のオクテット以外は '.' で区切られている
+        if (i < 3) {
+            if (*s != '.') {
+                return ERR_INVALID_ARG;
+            }
+            s++;
+        }
     }
 
-    *s++ = '\0';
-    *ip_addr = (*ip_addr << 8) | atoi(part);
+    // 余計な文字が続いていたらエラー
+    if (*s != '\0') {
+        return ERR_INVALID_ARG;
+    }
 
-    free(s_orig);
+    *ip_addr = addr;
     return OK;
 }
 
