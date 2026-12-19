@@ -298,7 +298,9 @@ static error_t sys_time(int timeout) {
 
 // 起動してからの経過時間をミリ秒単位で返す。
 static int sys_uptime(void) {
-    return uptime_ticks / TICK_HZ;
+    // uptime_ticks はタイマー割り込みの回数 (1秒あたり TICK_HZ 回) なので、
+    // ミリ秒に換算する。オーバーフローしないよう64ビットで計算する。
+    return (uint64_t) uptime_ticks * 1000 / TICK_HZ;
 }
 
 // コンピューターの電源を切る。

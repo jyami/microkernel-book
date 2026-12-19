@@ -19,6 +19,8 @@ import http
 import http.server
 import os
 import re
+import socket
+import struct
 import threading
 import pytest
 
@@ -157,3 +159,90 @@ def test_http_large_response(run_hinaos):
     with HttpTestServer(lambda req: (200, body)) as server:
         r = run_hinaos(f"http http://10.0.2.2:{server.port}/large")
     assert "END-OF-LARGE-RESPONSE" in r.log
+
+def test_uptime(run_hinaos):
+    # uptimeコマンドは秒単位で表示する (sys_uptimeはミリ秒を返す)。起動直後は1秒も
+    # 経っていないので、1秒待ってから確認する。ミリ秒をそのまま表示していると1000以上になる。
+    r = run_hinaos("sleep 1; uptime")
+    # "sleeping for 1 seconds" に一致しないよう、行頭の "<数> seconds" を探す
+    m = re.search(r"^(\d+) seconds", r.log, re.MULTILINE)
+    assert m is not None
+    assert 1 <= int(m.group(1)) < 60
+
+class PacketDropper:
+    """
+    QEMUの filter-redirector を使って、ゲストが送信したパケットを中継する。
+    指定した宛先ポートへの、データを含む最初のTCPパケットだけを1回捨てる。
+
+    ゲスト → (filter-redirector: outdev) → このクラス → (filter-redirector: indev)
+    → QEMUのネットワークバックエンド (slirp) の順に流れる。
+    """
+    def __init__(self, dst_port):
+        self.dst_port = dst_port
+        self.dropped = False
+        # QEMUから送信パケットを受け取るソケットと、QEMUへ戻すソケット
+        self.out_listener = socket.create_server(("127.0.0.1", 0))
+        self.in_listener = socket.create_server(("127.0.0.1", 0))
+        self.thread = threading.Thread(target=self._relay, daemon=True)
+
+    def qemu_args(self):
+        out_port = self.out_listener.getsockname()[1]
+        in_port = self.in_listener.getsockname()[1]
+        # 戻したパケットが再び outdev のフィルタを通らないよう、indev のフィルタを先に置く
+        return [
+            "-chardev", f"socket,id=drop_out,host=127.0.0.1,port={out_port}",
+            "-chardev", f"socket,id=drop_in,host=127.0.0.1,port={in_port}",
+            "-object", "filter-redirector,id=drop_filter_in,netdev=net0,queue=rx,indev=drop_in",
+            "-object", "filter-redirector,id=drop_filter_out,netdev=net0,queue=rx,outdev=drop_out",
+        ]
+
+    def _should_drop(self, pkt):
+        # Ethernet + IPv4 + TCP で、宛先ポートが一致し、データを含むパケットか
+        if self.dropped or len(pkt) < 34 or pkt[12:14] != b"\x08\x00" or pkt[23] != 6:
+            return False
+        ip_header_len = (pkt[14] & 0x0f) * 4
+        tcp = pkt[14 + ip_header_len:]
+        dst_port = struct.unpack(">H", tcp[2:4])[0]
+        tcp_header_len = (tcp[12] >> 4) * 4
+        payload_len = struct.unpack(">H", pkt[16:18])[0] - ip_header_len - tcp_header_len
+        return dst_port == self.dst_port and payload_len > 0
+
+    def _relay(self):
+        try:
+            out_conn, _ = self.out_listener.accept()
+            in_conn, _ = self.in_listener.accept()
+            with out_conn, in_conn:
+                while True:
+                    # filter-redirector の形式: 4バイトの長さ (ビッグエンディアン) + パケット
+                    header = out_conn.recv(4, socket.MSG_WAITALL)
+                    if len(header) < 4:
+                        return
+                    (length,) = struct.unpack(">I", header)
+                    pkt = out_conn.recv(length, socket.MSG_WAITALL)
+                    if len(pkt) < length:
+                        return
+                    if self._should_drop(pkt):
+                        self.dropped = True
+                        continue
+                    in_conn.sendall(header + pkt)
+        except OSError:
+            return
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.out_listener.close()
+        self.in_listener.close()
+        self.thread.join(timeout=5)
+
+def test_tcp_retransmit(run_hinaos):
+    # 送信したデータ (HTTPリクエスト) が失われても、再送タイマー (最初は500ミリ秒) で
+    # 再送されて通信を続けられるか。再送タイマーの単位を間違えると、再送が数百秒後になる。
+    with HttpTestServer(lambda req: (200, b"retransmit-ok")) as server, \
+         PacketDropper(server.port) as dropper:
+        r = run_hinaos(f"http http://10.0.2.2:{server.port}/retransmit",
+            qemu_extra_args=dropper.qemu_args())
+    assert dropper.dropped
+    assert "retransmit-ok" in r.log

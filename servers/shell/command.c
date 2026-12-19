@@ -139,7 +139,8 @@ static void do_ping(struct args *args) {
 }
 
 static void do_uptime(struct args *args) {
-    printf("%d seconds\n", sys_uptime());
+    // sys_uptime はミリ秒を返すので秒に換算する
+    printf("%d seconds\n", sys_uptime() / 1000);
 }
 
 __noreturn static void do_shutdown(struct args *args) {
