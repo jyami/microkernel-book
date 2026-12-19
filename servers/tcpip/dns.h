@@ -9,7 +9,7 @@
 #define DNS_QCLASS_IN 0x0001
 
 // DNSヘッダのフラグ
-#define DNS_FLAG_RD (1 << 7)  // 再帰的な解決を要求
+#define DNS_FLAG_RD (1 << 8)  // 再帰的な解決を要求
 
 // 応答待ちDNSクエリの情報
 struct dns_request {
