@@ -18,11 +18,31 @@ static void send(int sock, const uint8_t *buf, size_t len) {
     ASSERT_OK(ipc_call(tcpip_server, &m));
 }
 
-static void received(int sock, uint8_t *buf, size_t len) {
-    // char *sep = strstr((char *) buf, "\r\n\r\n");
+// 受信したデータを表示する。
+static void received(const uint8_t *data, size_t len) {
+    // 文字列として表示するために、終端文字の分だけ大きいバッファにコピーする
+    char buf[sizeof(((struct message *) 0)->tcpip_read_reply.data) + 1];
+    ASSERT(len < sizeof(buf));
+    memcpy(buf, data, len);
     buf[len] = '\0';
     DBG("%s", buf);
-    return;
+}
+
+// ソケットの受信バッファが空になるまでデータを読み出して表示する。
+static void read_all(int sock) {
+    while (true) {
+        struct message m;
+        m.type = TCPIP_READ_MSG;
+        m.tcpip_read.sock = sock;
+        ASSERT_OK(ipc_call(tcpip_server, &m));
+
+        size_t len = m.tcpip_read_reply.data_len;
+        if (len == 0) {
+            break;
+        }
+
+        received(m.tcpip_read_reply.data, len);
+    }
 }
 
 // "10.0.2.15" のようなIPv4アドレスの文字列を解析する。
@@ -223,27 +243,19 @@ void http_get(const char *url) {
 
         switch (m.type) {
             case TCPIP_CLOSED_MSG: {
-                m.type = TCPIP_READ_MSG;
-                m.tcpip_read.sock = m.tcpip_closed.sock;
-                error_t err = ipc_call(tcpip_server, &m);
-
-                ASSERT_OK(err);
-                received(sock, m.tcpip_read_reply.data,
-                         m.tcpip_read_reply.data_len);
+                // 残っているデータを全て読み出してからソケットを閉じる
+                read_all(sock);
 
                 m.type = TCPIP_CLOSE_MSG;
-                m.tcpip_close.sock = m.tcpip_close.sock;
+                m.tcpip_close.sock = sock;
                 ipc_call(tcpip_server, &m);
                 return;
             }
             case TCPIP_DATA_MSG: {
-                m.type = TCPIP_READ_MSG;
-                m.tcpip_read.sock = m.tcpip_data.sock;
-                error_t err = ipc_call(tcpip_server, &m);
-
-                ASSERT_OK(err);
-                received(sock, m.tcpip_read_reply.data,
-                         m.tcpip_read_reply.data_len);
+                // 1回の読み出しで受け取れるのは最大1024バイトなので、受信バッファが
+                // 空になるまで読み出す。読み残すと受信ウィンドウが狭まり、通信相手が
+                // 送信を止めてしまう。
+                read_all(sock);
                 break;
             }
             default:

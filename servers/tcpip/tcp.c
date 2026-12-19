@@ -143,22 +143,38 @@ size_t tcp_read(struct tcp_pcb *pcb, void *buf, size_t buf_len) {
     size_t read_len = mbuf_read(&pcb->rx_buf, buf, buf_len);
 
     // 読み込んだ分だけ受信バッファが余裕ができたので、ウィンドウサイズを更新して通信相手に
-    // 続くデータを送信してもらうようにする。
-    pcb->local_winsize += read_len;
+    // 続くデータを送信してもらうようにする。新しいウィンドウサイズはACKで通知する
+    // (ウィンドウ更新)。通知しないと、ウィンドウが0になった相手は送信を再開できない。
+    if (read_len > 0) {
+        pcb->local_winsize += read_len;
+        pcb->pending_flags |= TCP_PEND_ACK;
+    }
+
     return read_len;
 }
 
 // PCBに未送信データ・フラグがあれば送信する。
 static void tcp_transmit(struct tcp_pcb *pcb) {
-    // 再送タイマーが設定されていて、再送時刻にまだ到達していなければ何もしない。
-    if (pcb->retransmit_at && sys_uptime() < pcb->retransmit_at) {
-        return;
+    // 送信待ちフラグ
+    uint32_t pending_flags = pcb->pending_flags;
+
+    // 再送タイマーが設定されていて、再送時刻にまだ到達していなければ、データやSYN/FINは
+    // 送らない。ただし受信したデータへのACKは、遅れると通信相手が送信を止めてしまうので、
+    // ACKだけのパケットとしてすぐに送る。
+    bool retransmit_waiting =
+        pcb->retransmit_at && sys_uptime() < pcb->retransmit_at;
+    if (retransmit_waiting) {
+        if ((pending_flags & TCP_PEND_ACK) == 0) {
+            return;
+        }
+
+        pending_flags = TCP_PEND_ACK;
     }
 
     // コネクションの状態に応じて送信するデータ・フラグを決定する。
     mbuf_t payload = NULL;
     uint8_t flags = 0;
-    if (pcb->state == TCP_STATE_ESTABLISHED) {
+    if (pcb->state == TCP_STATE_ESTABLISHED && !retransmit_waiting) {
         // 送信バッファにデータがあれば送信する。
         payload = mbuf_peek(pcb->tx_buf, pcb->remote_winsize);
         if (mbuf_len(payload) > 0) {
@@ -175,7 +191,6 @@ static void tcp_transmit(struct tcp_pcb *pcb) {
     }
 
     // 送信待ちフラグをセットする。
-    uint32_t pending_flags = pcb->pending_flags;
     if (pending_flags & TCP_PEND_SYN) {
         flags |= TCP_SYN;
     }
@@ -192,6 +207,9 @@ static void tcp_transmit(struct tcp_pcb *pcb) {
     if (!flags) {
         return;
     }
+
+    // ACKだけのパケットかどうか (payload は送信時にパケットに連結されるので先に判定する)
+    bool ack_only = mbuf_len(payload) == 0 && flags == TCP_ACK;
 
     // 送信するデータ・フラグがあるので、TCPパケットの構築・送信を行う。
     TRACE("tcp: TX: lport=%d, seq=%08x, ack=%08x, len=%d [ %s%s%s%s%s]",
@@ -236,6 +254,12 @@ static void tcp_transmit(struct tcp_pcb *pcb) {
 
     // IPv4の送信処理に回す。
     ipv4_transmit(pcb->remote.addr, IPV4_PROTO_TCP, pkt);
+
+    // ACKだけのパケットは再送の対象ではないので、再送タイマーなどは更新しない。
+    if (ack_only) {
+        pcb->pending_flags &= ~TCP_PEND_ACK;
+        return;
+    }
 
     // 再送タイマーを設定する。
     pcb->retransmit_at =
@@ -322,6 +346,10 @@ static void tcp_process(struct tcp_pcb *pcb, ipv4addr_t src_addr,
 
                 mbuf_append(pcb->rx_buf, payload);
                 callback_tcp_data(pcb);
+            } else if (payload_len > 0) {
+                // 受信ウィンドウに収まらないので破棄する。現在の確認応答番号と
+                // ウィンドウサイズをACKで通知し、空いたら再送してもらう。
+                pcb->pending_flags |= TCP_PEND_ACK;
             }
 
             // FINパケットの処理 (パッシブクローズ)

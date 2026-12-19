@@ -17,7 +17,15 @@ HinaOSの自動テスト (pytest)
 """
 import http
 import http.server
+import os
+import re
 import threading
+import pytest
+
+def num_cpus():
+    """QEMUFLAGS の -smp オプションから、テストで使うCPU数を返す。"""
+    m = re.search(r"-smp\s+(\d+)", os.environ.get("QEMUFLAGS", ""))
+    return int(m.group(1)) if m else 1
 
 def test_hello_world(run_hinaos):
     r = run_hinaos("echo howdy")
@@ -137,3 +145,15 @@ def test_http_host_header(run_hinaos):
         r = run_hinaos(f"http http://10.0.2.2:{server.port}/host")
     assert "host-ok" in r.log
     assert server.requests[0]["headers"].get("Host") == f"10.0.2.2:{server.port}"
+
+# 複数CPUでは、大量のデータを受信するとネットワークの送受信が止まることがある
+# (https://github.com/jyami/microkernel-book/issues/5)。直るまでskipする。
+@pytest.mark.skipif(num_cpus() > 1, reason="network stalls with multiple CPUs (issue #5)")
+def test_http_large_response(run_hinaos):
+    # 受信ウィンドウ (8192バイト) より大きい応答を最後まで受信できるか。受信データに
+    # ACKを返さないと、通信相手はウィンドウが空くのを待ち続けて止まってしまう。
+    line = b"0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopq\n"
+    body = line * 512 + b"END-OF-LARGE-RESPONSE\n"  # 約32KiB
+    with HttpTestServer(lambda req: (200, body)) as server:
+        r = run_hinaos(f"http http://10.0.2.2:{server.port}/large")
+    assert "END-OF-LARGE-RESPONSE" in r.log
