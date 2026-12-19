@@ -161,7 +161,11 @@ static error_t resolve_url(const char *url, uint32_t *ip_addr, uint16_t *port,
         m.type = TCPIP_DNS_RESOLVE_MSG;
         strcpy_safe(m.tcpip_dns_resolve.hostname,
                     sizeof(m.tcpip_dns_resolve.hostname), host);
-        ASSERT_OK(ipc_call(tcpip_server, &m));
+        error_t err = ipc_call(tcpip_server, &m);
+        if (err != OK) {
+            WARN("failed to resolve '%s': %s", host, err2str(err));
+            return err;
+        }
 
         *ip_addr = m.tcpip_dns_resolve_reply.addr;
     }
