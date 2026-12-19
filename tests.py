@@ -65,14 +65,17 @@ def test_http(run_hinaos):
             self.send_response(418)
             self.end_headers()
             self.wfile.write("🫖".encode("utf-8"))
-    httpd = http.server.HTTPServer(("", 1234), TeapotServer)
+    # guestfwdはQEMUの起動時にサーバへ接続したままにするので、その接続で他の
+    # リクエストが止まらないよう、接続ごとにスレッドで処理するサーバを使う。
+    httpd = http.server.ThreadingHTTPServer(("", 1234), TeapotServer)
     httpd_thread = threading.Thread(target=lambda: httpd.serve_forever(), daemon=True)
     httpd_thread.start()
 
-    r = run_hinaos("http http://10.0.2.100:1234/teapot",
-        qemu_net0_options=["guestfwd=tcp:10.0.2.100:1234-tcp:127.0.0.1:1234"])
-    assert "🫖" in r.log
-
-    httpd.shutdown()
-    httpd.server_close()
-    httpd_thread.join()
+    try:
+        r = run_hinaos("http http://10.0.2.100:1234/teapot",
+            qemu_net0_options=["guestfwd=tcp:10.0.2.100:1234-tcp:127.0.0.1:1234"])
+        assert "🫖" in r.log
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        httpd_thread.join()

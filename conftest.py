@@ -57,7 +57,9 @@ class Runner:
 
         qemu_args = []
         for arg in self.qemu_args:
-            if qemu_net0_options is not None and "-netdev user,id=net0" in arg:
+            # QEMUFLAGSはshlex.splitで分割済みなので、"-netdev" の次の引数
+            # ("user,id=net0") にオプションを追加する。
+            if qemu_net0_options is not None and arg.startswith("user,id=net0"):
                 qemu_args.append(arg + "," + ",".join(qemu_net0_options))
             else:
                 qemu_args.append(arg)
