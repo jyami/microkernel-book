@@ -123,3 +123,17 @@ def test_http_ipaddr(run_hinaos):
             qemu_net0_options=["host=10.0.2.101"])
     assert "ipaddr-ok" in r.log
     assert [req["path"] for req in server.requests] == ["/ipaddr"]
+
+def test_http_host_header(run_hinaos):
+    # HTTPリクエストにHostヘッダが付いているか。多くのWebサーバはHostヘッダがないと
+    # 正しいページを返さない。10.0.2.2 はQEMUのゲートウェイで、ホストの127.0.0.1に
+    # 接続される。
+    def handler(req):
+        if req.headers.get("Host") == f"10.0.2.2:{server.port}":
+            return 200, b"host-ok"
+        return 400, b"host-missing"
+
+    with HttpTestServer(handler) as server:
+        r = run_hinaos(f"http http://10.0.2.2:{server.port}/host")
+    assert "host-ok" in r.log
+    assert server.requests[0]["headers"].get("Host") == f"10.0.2.2:{server.port}"

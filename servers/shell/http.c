@@ -64,34 +64,72 @@ static error_t parse_ipaddr(const char *str, uint32_t *ip_addr) {
     return OK;
 }
 
+// URLのホスト名とパスの最大長 (終端文字を含む)
+#define HOST_MAX 256
+#define PATH_MAX 512
+
+// "http://<ホスト>[:<ポート>][/<パス>]" の形式のURLを解析し、ホストのIPアドレス・
+// ポート番号・ホスト名・パス (先頭の '/' を除く) を返す。
 static error_t resolve_url(const char *url, uint32_t *ip_addr, uint16_t *port,
-                           char **path) {
-    char *s_orig = strdup(url);
-    char *s = s_orig;
-    if (strstr(s, "http://") == s) {
-        s += 7;  // strlen("http://")
-    } else {
+                           char *host, char *path) {
+    const char *s = url;
+    if (strstr(s, "http://") != s) {
         WARN("the url must start with http://");
         return ERR_INVALID_ARG;
     }
+    s += 7;  // strlen("http://")
 
-    // `s` now points to the beginning of hostname or IP address.
-    char *host = s;
-    char *sep = strchr(s, ':');
-    if (sep) {
-        *sep = '\0';
-        char *port_str = sep + 1;  // Next to ':'.
-        s = strchr(port_str, '/');
-        *s++ = '\0';
-        *port = atoi(port_str);
-    } else {
-        // The port number is not given.
-        *port = 80;
-        s = strchr(s, '/');
-        if (s) {
-            *s++ = '\0';
+    // ホスト名またはIPアドレスを取り出す
+    size_t host_len = 0;
+    while (*s != '\0' && *s != ':' && *s != '/') {
+        if (host_len >= HOST_MAX - 1) {
+            WARN("too long hostname");
+            return ERR_INVALID_ARG;
         }
+        host[host_len++] = *s++;
     }
+    host[host_len] = '\0';
+    if (host_len == 0) {
+        WARN("hostname is not given");
+        return ERR_INVALID_ARG;
+    }
+
+    // ポート番号を取り出す (省略されていれば80)
+    *port = 80;
+    if (*s == ':') {
+        s++;
+        int port_num = 0;
+        if (!isdigit(*s)) {
+            WARN("invalid port number");
+            return ERR_INVALID_ARG;
+        }
+        while (isdigit(*s)) {
+            port_num = port_num * 10 + (*s - '0');
+            if (port_num > 65535) {
+                WARN("invalid port number");
+                return ERR_INVALID_ARG;
+            }
+            s++;
+        }
+        if (port_num == 0) {
+            WARN("invalid port number");
+            return ERR_INVALID_ARG;
+        }
+        *port = port_num;
+    }
+
+    // パスを取り出す (先頭の '/' は除く。省略されていれば空文字列)
+    if (*s == '/') {
+        s++;
+    } else if (*s != '\0') {
+        WARN("invalid url: '%s'", url);
+        return ERR_INVALID_ARG;
+    }
+    if (strlen(s) >= PATH_MAX) {
+        WARN("too long path");
+        return ERR_INVALID_ARG;
+    }
+    strcpy_safe(path, PATH_MAX, s);
 
     if (isdigit(*host)) {
         if (parse_ipaddr(host, ip_addr) != OK) {
@@ -108,11 +146,34 @@ static error_t resolve_url(const char *url, uint32_t *ip_addr, uint16_t *port,
         *ip_addr = m.tcpip_dns_resolve_reply.addr;
     }
 
-    // `s` now points to the path next to the first slash.
-
-    *path = s;
-    free(s_orig);
     return OK;
+}
+
+// バッファの *off の位置に文字列を追加する。収まらなければ false を返す。
+static bool append_str(char *buf, size_t buf_len, size_t *off, const char *str) {
+    size_t len = strlen(str);
+    if (*off + len >= buf_len) {
+        return false;
+    }
+
+    memcpy(&buf[*off], str, len);
+    *off += len;
+    buf[*off] = '\0';
+    return true;
+}
+
+// バッファの *off の位置に符号なし整数を10進数で追加する。収まらなければ false を返す。
+static bool append_uint(char *buf, size_t buf_len, size_t *off,
+                        unsigned value) {
+    char digits[16];
+    int i = sizeof(digits) - 1;
+    digits[i] = '\0';
+    do {
+        digits[--i] = '0' + (value % 10);
+        value /= 10;
+    } while (value > 0);
+
+    return append_str(buf, buf_len, off, &digits[i]);
 }
 
 void http_get(const char *url) {
@@ -120,8 +181,30 @@ void http_get(const char *url) {
 
     uint32_t ip_addr;
     uint16_t port;
-    char *path;
-    if (resolve_url(url, &ip_addr, &port, &path) != OK) {
+    char host[HOST_MAX];
+    char path[PATH_MAX];
+    if (resolve_url(url, &ip_addr, &port, host, path) != OK) {
+        return;
+    }
+
+    // HTTPリクエストを組み立てる。多くのWebサーバはHostヘッダがないと正しいページを
+    // 返さないので必ず付ける。ポート番号が80以外ならHostヘッダにも含める。
+    char buf[1024];
+    size_t off = 0;
+    buf[0] = '\0';
+    bool ok = append_str(buf, sizeof(buf), &off, "GET /")
+              && append_str(buf, sizeof(buf), &off, path)
+              && append_str(buf, sizeof(buf), &off, " HTTP/1.0\r\nHost: ")
+              && append_str(buf, sizeof(buf), &off, host);
+    if (ok && port != 80) {
+        ok = append_str(buf, sizeof(buf), &off, ":")
+             && append_uint(buf, sizeof(buf), &off, port);
+    }
+    ok = ok
+         && append_str(buf, sizeof(buf), &off,
+                       "\r\nConnection: close\r\n\r\n");
+    if (!ok) {
+        WARN("too long request");
         return;
     }
 
@@ -132,23 +215,7 @@ void http_get(const char *url) {
     ASSERT_OK(ipc_call(tcpip_server, &m));
     int sock = m.tcpip_connect_reply.sock;
 
-    int buf_len = 1024;
-    char *buf = malloc(buf_len);
-
-    char *p = buf;
-    for (const char *s = "GET /"; *s; s++) {
-        *p++ = *s;
-    }
-    for (const char *s = path; *s; s++) {
-        *p++ = *s;
-    }
-    for (const char *s = " HTTP/1.0\r\nconnection: closed\r\n\r\n"; *s; s++) {
-        *p++ = *s;
-    }
-    *p = '\0';
-
-    send(sock, (uint8_t *) buf, strlen(buf));
-    free(buf);
+    send(sock, (uint8_t *) buf, off);
 
     while (1) {
         error_t err = ipc_recv(IPC_ANY, &m);
