@@ -7,6 +7,7 @@ HinaOSのビルド・実行・テスト・デバッグに必要なツールを�
 | `Dockerfile` | Ubuntu 26.04 に LLVM 21、QEMU（riscv32）、gdb-multiarch、Python のパッケージを入れる |
 | `build.sh` | イメージ `hinaos-dev` を作り、入ったパッケージのバージョンを `versions/` に保存する |
 | `run.sh` | リポジトリを `/work` にマウントし、コンテナの中でコマンドを実行する |
+| `gdb.sh` | `run.sh make run GDBSERVER=1` で動いているコンテナに入り、GDBで接続する |
 | `tests/` | 偽DNSサーバーを使うDNSクライアントの検証スクリプト |
 | `docs/adr/` | 設計の判断の記録（ADR） |
 | `versions/` | `build.sh` で記録したパッケージのバージョン |
@@ -17,7 +18,7 @@ HinaOSのビルド・実行・テスト・デバッグに必要なツールを�
 Docker/build.sh
 ```
 
-イメージ名を変えるときは `IMAGE=hinaos-dev:test Docker/build.sh` のようにします（`run.sh` と `tests/dns_check.sh` も同じ `IMAGE` を使います）。
+イメージ名を変えるときは `IMAGE=hinaos-dev:test Docker/build.sh` のようにします（`run.sh`、`gdb.sh`、`tests/dns_check.sh` も同じ `IMAGE` を使います）。
 
 パッケージのバージョンをどう固定しているかは [docs/adr/0001-docker-package-versions.md](docs/adr/0001-docker-package-versions.md) を参照してください。LLVMのコマンドは `clang-21` のように番号付きなので、イメージの中では `LLVM_SUFFIX=-21` を設定しています。
 
@@ -54,27 +55,33 @@ CPUの数（`CPUS`）はビルドに関係しないので、変えても `make c
 
 GDBの使い方（コマンドやシンボル名の付け方）は、リポジトリ直下の [DEBUG.md](../DEBUG.md) を参照してください。ここでは、Docker環境で必要な手順だけを書きます。
 
-`make run GDBSERVER=1` で起動したQEMUは、**コンテナの中の** `127.0.0.1:7777` でGDBの接続を待ちます。別のコンテナからは接続できないので、GDBは `docker exec` で同じコンテナに入って起動します。
-
 端末1で、QEMUをGDBの接続待ちで起動します（GDBが接続して `c` を実行するまで、HinaOSは動き出しません）。
 
 ```
 Docker/run.sh make run GDBSERVER=1
 ```
 
-端末2で、動いているコンテナに入ってGDBを起動します。
+端末2で、GDBを起動します。
 
 ```
-docker exec -it --user $(id -u):$(id -g) -w /work \
-  $(docker ps -q --filter ancestor=hinaos-dev | head -1) \
-  make gdb GDB=gdb-multiarch
+Docker/gdb.sh
 ```
 
-- イメージに入っているGDBは `gdb-multiarch` なので、`GDB=gdb-multiarch` を指定します。
-- `hinaos-dev` のコンテナが1つだけ動いていることが前提です。テストなどを同時に動かしているときは、`docker ps` で端末1のコンテナのIDを調べて指定してください。
+GDBでの操作の例です。
+
+```
+(gdb) b kernel.kernel_main     # カーネルの kernel_main 関数で止める
+(gdb) c                        # 実行を続ける
+(gdb) bt                       # 呼び出し履歴を表示する
+(gdb) q                        # GDBを終了する
+```
+
 - シンボル名には `kernel.` や `<サーバ名>.` が前に付きます（詳しくは DEBUG.md）。
+- `hinaos-dev` のコンテナが複数動いているとき（テストを同時に動かしているときなど）は、`gdb.sh` がコンテナの一覧を表示します。端末1のコンテナのIDを `Docker/gdb.sh <コンテナID>` のように指定してください。
 - 変数や行の対応が分かりやすいので、デバッグ版（`RELEASE` なし）でビルドしたものを使うのがおすすめです。
 - GDBの履歴はリポジトリ直下の `.gdb_history` に保存されます（`.gitignore` 済み）。
+
+`gdb.sh` がしていること: `make run GDBSERVER=1` で起動したQEMUは、**コンテナの中の** `127.0.0.1:7777` でGDBの接続を待ちます。別のコンテナからは接続できないので、`docker exec` で同じコンテナに入り、`make gdb GDB=gdb-multiarch` を実行します（イメージに入っているGDBは `gdb-multiarch` です）。
 
 ## DNSの検証
 
