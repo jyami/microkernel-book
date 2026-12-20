@@ -3,8 +3,10 @@
 # ビルド (バージョン一覧を Docker/versions/ に保存する):
 #   Docker/build.sh
 #
-# 実行 (リポジトリのルートで実行):
-#   docker run --rm -it --user $(id -u):$(id -g) -v $PWD:/work hinaos-dev make -j$(nproc) run
+# 実行 (どのフォルダからでもよい):
+#   Docker/run.sh make run
+#
+# 使い方の詳細は Docker/README.md を参照
 FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive
