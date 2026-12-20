@@ -40,6 +40,16 @@ static error_t async_reply(task_t dst) {
         }
     }
 
+    if (!sent) {
+        // dstへのメッセージがない。マルチプロセッサでは、上の「再度ASYNC_RECV_MSGを送らせる」
+        // ための通知と、ipc_send_asyncでの通知が別々に受信されると、メッセージを受け取り
+        // 終えたあとに余分なASYNC_RECV_MSGが届くことがある。返信しないと送信元が返信を
+        // 待ち続けてしまうので、メッセージがないことを返す。
+        struct message m;
+        m.type = ASYNC_RECV_REPLY_MSG;
+        ipc_reply(dst, &m);
+    }
+
     return OK;
 }
 
@@ -108,6 +118,10 @@ static error_t recv_notification_as_message(struct message *m) {
             task_t src = index - NOTIFY_ASYNC_BASE;
             m->type = ASYNC_RECV_MSG;
             err = ipc_call(src, m);
+            if (err == OK && m->type == ASYNC_RECV_REPLY_MSG) {
+                // 受信するメッセージがなかった (async_replyを参照)
+                err = ERR_EMPTY;
+            }
             break;
         }
         case NOTIFY_ABORTED:
@@ -128,7 +142,12 @@ static error_t ipc_recv_any(struct message *m) {
     while (true) {
         // 受信済み通知があれば、その通知をメッセージに変換して返す。
         if (pending_notifications) {
-            return recv_notification_as_message(m);
+            error_t err = recv_notification_as_message(m);
+            if (err == ERR_EMPTY) {
+                // 受信する非同期メッセージがなかった。受信処理を続ける。
+                continue;
+            }
+            return err;
         }
 
         // メッセージを受信する。
@@ -149,7 +168,12 @@ static error_t ipc_recv_any(struct message *m) {
                 }
 
                 pending_notifications |= m->notify.notifications;
-                return recv_notification_as_message(m);
+                err = recv_notification_as_message(m);
+                if (err == ERR_EMPTY) {
+                    // 受信する非同期メッセージがなかった。受信処理を続ける。
+                    continue;
+                }
+                return err;
             // 非同期メッセージ問い合わせ処理: 送信元タスクへの非同期メッセージがあれば返す。
             case ASYNC_RECV_MSG: {
                 error_t err = async_reply(m->src);
