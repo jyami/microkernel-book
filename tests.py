@@ -32,6 +32,12 @@ def test_start_hello(run_hinaos):
     assert "Hello World!" in r.log
     assert "howdy" in r.log
 
+def test_start_not_found(run_hinaos):
+    # bootfsにない名前を指定すると、エラーを表示してシェルに戻る (固まらない)
+    r = run_hinaos("start no_such_task; echo howdy")
+    assert "failed to spawn no_such_task" in r.log
+    assert "howdy" in r.log
+
 def test_read_file(run_hinaos):
     r = run_hinaos("cat hello.txt")
     assert "Hello World from HinaFS" in r.log
