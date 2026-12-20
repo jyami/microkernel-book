@@ -32,10 +32,10 @@ def run_hinaos(request):
         )
     return do_run_hinaos
 
-def do_run_hinaos(script, timeout=None, ignore_timeout=False, qemu_net0_options=None):
+def do_run_hinaos(script, timeout=None, ignore_timeout=False, qemu_net0_options=None, qemu_extra_args=None):
     if timeout is None:
         timeout = int(os.environ.get("TEST_DEFAULT_TIMEOUT", 3))
-    return cached_runner.run(script + "; shutdown", timeout=timeout, ignore_timeout=ignore_timeout, qemu_net0_options=qemu_net0_options)
+    return cached_runner.run(script + "; shutdown", timeout=timeout, ignore_timeout=ignore_timeout, qemu_net0_options=qemu_net0_options, qemu_extra_args=qemu_extra_args)
 
 class Result:
     def __init__(self, log, raw_log):
@@ -51,16 +51,22 @@ class Runner:
         self.image = open(image_path, "rb").read()
         self.placeholder_bytes = AUTORUN_PLACEHOLDER.encode('ascii')
 
-    def run(self, script, timeout=None, ignore_timeout=False, qemu_net0_options=None):
+    def run(self, script, timeout=None, ignore_timeout=False, qemu_net0_options=None, qemu_extra_args=None):
         if len(script.encode('ascii')) > len(self.placeholder_bytes):
             raise ValueError("script is too long")
 
         qemu_args = []
         for arg in self.qemu_args:
-            if qemu_net0_options is not None and "-netdev user,id=net0" in arg:
+            # QEMUFLAGSはshlex.splitで分割済みなので、"-netdev" の次の引数
+            # ("user,id=net0") にオプションを追加する。
+            if qemu_net0_options is not None and arg.startswith("user,id=net0"):
                 qemu_args.append(arg + "," + ",".join(qemu_net0_options))
             else:
                 qemu_args.append(arg)
+
+        # 追加のQEMUの引数 (filter-redirectorなど)
+        if qemu_extra_args is not None:
+            qemu_args += qemu_extra_args
 
         script_bytes = struct.pack(f"{len(AUTORUN_PLACEHOLDER)}s", script.encode('ascii'))
 

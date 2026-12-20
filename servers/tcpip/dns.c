@@ -19,11 +19,11 @@ static list_t dns_requests = LIST_INIT(dns_requests);
 // 次に使うDNSクエリのID
 static uint16_t next_query_id = 1;
 
-// DNS解決を開始する。
-error_t dns_query(const char *hostname, void *arg) {
+// DNSクエリを組み立てて送信する。
+static error_t dns_send_query(const char *hostname, uint16_t id) {
     // DNSヘッダを構築する
     struct dns_header header;
-    header.id = hton16(next_query_id);
+    header.id = hton16(id);
     header.flags = hton16(DNS_FLAG_RD);  // 通常のクエリ、再帰的な解決を要求
     header.num_queries = hton16(1);      // クエリは1つ
     header.num_answers = 0;
@@ -51,7 +51,8 @@ error_t dns_query(const char *hostname, void *arg) {
         size_t label_len = strlen(label);
         if (label_len > 63) {
             WARN("dns: too long hostname: %s", hostname);
-            free(s);
+            mbuf_delete(m);
+            free(s_orig);
             return ERR_INVALID_ARG;
         }
 
@@ -74,15 +75,51 @@ error_t dns_query(const char *hostname, void *arg) {
     // UDPパケットを送信する
     udp_transmit(udp_sock);
 
-    struct dns_request *req = malloc(sizeof(*req));
-    req->id = next_query_id;
-    req->arg = arg;
-    list_elem_init(&req->next);
-    list_push_back(&dns_requests, &req->next);
-    next_query_id++;
-
     free(s_orig);
     return OK;
+}
+
+// DNS解決を開始する。結果は callback_dns_got_answer 関数か
+// callback_dns_failed 関数で通知される。
+error_t dns_query(const char *hostname, void *arg) {
+    if (strlen(hostname) >= DNS_HOSTNAME_MAX) {
+        WARN("dns: too long hostname: %s", hostname);
+        return ERR_INVALID_ARG;
+    }
+
+    uint16_t id = next_query_id++;
+    error_t err = dns_send_query(hostname, id);
+    if (err != OK) {
+        return err;
+    }
+
+    // 応答待ちのリストに追加する
+    struct dns_request *req = malloc(sizeof(*req));
+    req->id = id;
+    req->arg = arg;
+    strcpy_safe(req->hostname, sizeof(req->hostname), hostname);
+    req->elapsed_ms = 0;
+    req->retries = 0;
+    list_elem_init(&req->next);
+    list_push_back(&dns_requests, &req->next);
+    return OK;
+}
+
+// トランザクションIDに対応する応答待ちのDNSクエリを探す
+static struct dns_request *dns_lookup_request(uint16_t id) {
+    LIST_FOR_EACH (req, &dns_requests, struct dns_request, next) {
+        if (req->id == id) {
+            return req;
+        }
+    }
+
+    return NULL;
+}
+
+// 応答待ちのDNSクエリを完了させてリストから取り除く
+static void dns_finish_request(struct dns_request *req) {
+    list_remove(&req->next);
+    free(req);
 }
 
 // DNSパケットのラベル (QNAME/NAME) を読み飛ばす
@@ -113,13 +150,28 @@ static void dns_process(mbuf_t payload) {
         return;
     }
 
+    // 対応する応答待ちのクエリを探す。なければ無視する。
+    struct dns_request *req = dns_lookup_request(ntoh16(header.id));
+    if (!req) {
+        return;
+    }
+
+    // エラー応答 (REFUSEDやNXDOMAINなど) であれば解決に失敗したことを通知する
+    uint16_t rcode = ntoh16(header.flags) & DNS_RCODE_MASK;
+    if (rcode != DNS_RCODE_NOERR) {
+        WARN("dns: failed to resolve %s (rcode=%d)", req->hostname, rcode);
+        callback_dns_failed(ERR_NOT_FOUND, req->arg);
+        dns_finish_request(req);
+        return;
+    }
+
     // QUESTIONセクションを読み飛ばす
     uint16_t num_queries = ntoh16(header.num_queries);
     for (uint16_t i = 0; i < num_queries; i++) {
         skip_labels(&payload);
         struct dns_query_footer footer;
         if (mbuf_read(&payload, &footer, sizeof(footer)) != sizeof(footer)) {
-            return;
+            goto not_found;
         }
     }
 
@@ -131,7 +183,7 @@ static void dns_process(mbuf_t payload) {
         // NAMEより後の部分を読み込む
         struct dns_answer_footer footer;
         if (mbuf_read(&payload, &footer, sizeof(footer)) != sizeof(footer)) {
-            return;
+            goto not_found;
         }
 
         // Aレコードでなければ読み飛ばす
@@ -144,20 +196,20 @@ static void dns_process(mbuf_t payload) {
         // Aレコードのデータを読み込む
         uint32_t data;
         if (mbuf_read(&payload, &data, sizeof(data)) != sizeof(data)) {
-            return;
+            goto not_found;
         }
 
         // 解決したIPアドレスをコールバック関数に渡す
-        uint32_t id = ntoh16(header.id);
-        ipv4addr_t addr = ntoh32(data);
-        LIST_FOR_EACH (req, &dns_requests, struct dns_request, next) {
-            if (id == req->id) {
-                callback_dns_got_answer(addr, req->arg);
-                list_remove(&req->next);
-                free(req);
-            }
-        }
+        callback_dns_got_answer(ntoh32(data), req->arg);
+        dns_finish_request(req);
+        return;
     }
+
+not_found:
+    // Aレコードが見つからなかった
+    WARN("dns: no A record found for %s", req->hostname);
+    callback_dns_failed(ERR_NOT_FOUND, req->arg);
+    dns_finish_request(req);
 }
 
 // 受信済みのDNSパケットを処理する
@@ -177,6 +229,31 @@ void dns_receive(void) {
         }
 
         dns_process(payload);
+    }
+}
+
+// 定期的に呼ばれ、応答が返ってこないDNSクエリを再送する。再送回数の上限を
+// 超えたら解決に失敗したことを通知する。
+void dns_timer(int elapsed_ms) {
+    LIST_FOR_EACH (req, &dns_requests, struct dns_request, next) {
+        req->elapsed_ms += elapsed_ms;
+        if (req->elapsed_ms < DNS_TIMEOUT_MS) {
+            continue;
+        }
+
+        if (req->retries >= DNS_MAX_RETRIES) {
+            WARN("dns: timed out resolving %s", req->hostname);
+            callback_dns_failed(ERR_TRY_AGAIN, req->arg);
+            dns_finish_request(req);
+            continue;
+        }
+
+        req->retries++;
+        req->elapsed_ms = 0;
+        if (dns_send_query(req->hostname, req->id) != OK) {
+            callback_dns_failed(ERR_INVALID_ARG, req->arg);
+            dns_finish_request(req);
+        }
     }
 }
 

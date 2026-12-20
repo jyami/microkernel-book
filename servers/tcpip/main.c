@@ -126,6 +126,11 @@ void callback_dns_got_answer(ipv4addr_t addr, void *arg) {
     ipc_reply((task_t) arg, &m);
 }
 
+// DNS解決に失敗したときに呼ばれる。
+void callback_dns_failed(error_t err, void *arg) {
+    ipc_reply_err((task_t) arg, err);
+}
+
 void main(void) {
     TRACE("starting...");
 
@@ -189,6 +194,8 @@ void main(void) {
             case NOTIFY_TIMER_MSG: {
                 // メインループを回してtcp_flush関数を呼び出し、TCPの再送処理を行う
                 ASSERT_OK(sys_time(TIMER_INTERVAL));
+                // 応答が返ってこないDNSクエリの再送・タイムアウト処理を行う
+                dns_timer(TIMER_INTERVAL);
                 break;
             }
             case NET_RECV_MSG: {
@@ -212,7 +219,10 @@ void main(void) {
                 strcpy_safe(hostname, sizeof(hostname),
                             m.tcpip_dns_resolve.hostname);
 
-                dns_query(hostname, (void *) m.src);
+                error_t err = dns_query(hostname, (void *) m.src);
+                if (err != OK) {
+                    ipc_reply_err(m.src, err);
+                }
                 break;
             }
             case TCPIP_CONNECT_MSG: {
