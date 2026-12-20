@@ -82,7 +82,8 @@ static void do_start(struct args *args) {
     strcpy_safe(m.spawn_task.name, sizeof(m.spawn_task.name), args->argv[1]);
     error_t err = ipc_call(VM_SERVER, &m);
     if (IS_ERROR(err)) {
-        WARN("failed to spawn %s: %s", args->argv[0], err2str(err));
+        WARN("failed to spawn %s: %s", args->argv[1], err2str(err));
+        return;
     }
 
     // タスクが終了するまで待つ
