@@ -43,13 +43,16 @@ Docker/run.sh make run AUTORUN="start hello; shutdown"
 
 ### デバッグ版とリリース版の切り替え
 
-デバッグ版とリリース版（`RELEASE=1`）は同じ `build/` を使います。`RELEASE=1` を付けたり外したりしても、ソースが変わっていないファイルはコンパイルし直されず、前の構成のファイルがそのまま使われます。切り替えるときは、先に次を実行してください。
+デバッグ版とリリース版（`RELEASE=1`）は同じ `build/` を使います。`make clean` をしなくても、`RELEASE=1` を付けたり外したりするだけで切り替えられます。
+
+Makefile はビルドの設定（`RELEASE` や `AUTORUN` など）を `build/consts.mk` に記録しています。設定が前回と変わると、`update detected in build settings; rebuilding from scratch...` と表示して、Cファイルをすべてコンパイルし直します。
 
 ```
-Docker/run.sh make clean
+Docker/run.sh make test RELEASE=1   # リリース版に作り直してからテストする
+Docker/run.sh make test             # デバッグ版に作り直してからテストする
 ```
 
-CPUの数（`CPUS`）はビルドに関係しないので、変えても `make clean` はいりません。
+CPUの数（`CPUS`）はビルドに関係しないので、変えても作り直しは起きません。
 
 ## GDBでデバッグする
 
